@@ -37,12 +37,21 @@ interface Permission {
 // The statuses the Recall SDK reports for each permission
 type SdkPermissionStatus = "granted" | "not_requested" | "denied" | "not_installed" | "error";
 
+// A meeting the Recall SDK detected (id is what startRecording needs)
+interface Meeting {
+  id: string;
+  title?: string;
+  url?: string;
+}
+
 // What preload.ts exposes on window.oatmeal
 interface Window {
   oatmeal: {
     getPermissions(): Promise<Record<string, SdkPermissionStatus>>;
     requestPermission(permission: string): Promise<null>;
     onPermissionStatus(callback: (update: { permission: string; status: SdkPermissionStatus }) => void): void;
+    getMeeting(): Promise<Meeting | null>;
+    onMeeting(callback: (meeting: Meeting | null) => void): void;
   };
 }
 
@@ -68,6 +77,7 @@ const permissionStatus: Record<string, SdkPermissionStatus> = {};
 // ---------- App state ----------
 
 let meetingState: MeetingState = "none";
+let currentMeeting: Meeting | null = null;
 let recordingStartedAt = 0;
 let timerId: number | undefined;
 
@@ -174,7 +184,8 @@ function renderBanner() {
   } else if (meetingState === "none") {
     banner.innerHTML = `<span class="grey-dot"></span>Join a Google Meet in Chrome to start recording.`;
   } else if (meetingState === "detected") {
-    banner.innerHTML = `<span class="green-dot"></span>Google Meet detected. Ready to record.`;
+    const title = currentMeeting?.title ? `: ${escapeHtml(currentMeeting.title)}` : "";
+    banner.innerHTML = `<span class="green-dot"></span>Google Meet detected${title}. Ready to record.`;
   } else {
     banner.innerHTML = `<span class="red-dot"></span>Recording this meeting…`;
   }
@@ -383,13 +394,21 @@ window.oatmeal.getPermissions().then((statuses) => {
   render();
 });
 
-// TEMP (step 2 only): the preview dropdown in the sidebar
-const preview = byId<HTMLSelectElement>("preview-meeting");
-preview.addEventListener("change", () => setMeetingState(preview.value as MeetingState));
+// Meeting detection from the SDK: a meeting opened, changed, or closed
+function onMeeting(meeting: Meeting | null) {
+  currentMeeting = meeting;
+  // While recording, keep showing "recording" (step 5 handles the end of a recording)
+  if (meetingState !== "recording") setMeetingState(meeting ? "detected" : "none");
+  else render();
+}
+
+window.oatmeal.onMeeting(onMeeting);
+
+// A meeting the SDK detected before this window finished loading
+window.oatmeal.getMeeting().then(onMeeting);
 
 function setMeetingState(next: MeetingState) {
   meetingState = next;
-  preview.value = next;
   window.clearInterval(timerId);
   if (next === "recording") {
     recordingStartedAt = Date.now();

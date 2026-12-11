@@ -111,20 +111,6 @@ h2 {
   font-weight: 500;
 }
 
-.preview {
-  margin-top: auto;
-  padding: 12px 10px;
-  border: 1px dashed #cfc9bd;
-  border-radius: 8px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.preview select {
-  margin-top: 6px;
-  width: 100%;
-}
-
 /* ---------- Main area ---------- */
 
 main {
@@ -514,7 +500,7 @@ main {
 /* ---------- Recall.ai credits ---------- */
 
 .powered-by {
-  margin: 12px 10px 0;
+  margin: auto 10px 0;
   font-size: 11px;
   color: #9b968d;
 }

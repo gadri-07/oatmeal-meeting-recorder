@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { app, BrowserWindow, ipcMain } from "electron";
-import RecallAiSdk from "@recallai/desktop-sdk";
+import RecallAiSdk, { type RecallAiSdkWindow } from "@recallai/desktop-sdk";
 
 const SERVER_URL = "http://localhost:3001";
 const ICON_PATH = join(app.getAppPath(), "app/assets/icon.png");
@@ -18,6 +18,15 @@ let win: BrowserWindow | null = null;
 // Latest status of each permission. The SDK reports these right after init(),
 // often before the window has finished loading, so we keep a copy the window can ask for.
 const permissionStatus: Record<string, string> = {};
+
+// The meeting the SDK currently sees (null = none open).
+// If several meetings are open, we simply keep the most recent one.
+let currentMeeting: RecallAiSdkWindow | null = null;
+
+function setMeeting(meeting: RecallAiSdkWindow | null) {
+  currentMeeting = meeting;
+  win?.webContents.send("meeting", meeting);
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -42,11 +51,31 @@ async function startRecallSdk() {
     win?.webContents.send("permission-status", { permission, status });
   });
 
-  // 2. Ask our server which Recall region to use
+  // 2. Meeting detection: the SDK tells us when a meeting opens, changes, or closes.
+  //    Each event carries a window object; its id is what startRecording needs (step 5).
+  RecallAiSdk.addEventListener("meeting-detected", ({ window }) => {
+    console.log("[sdk] meeting-detected", window);
+    setMeeting(window);
+  });
+
+  RecallAiSdk.addEventListener("meeting-updated", ({ window }) => {
+    console.log("[sdk] meeting-updated", window);
+    if (currentMeeting?.id === window.id) setMeeting(window); // e.g. the title became available
+  });
+
+  RecallAiSdk.addEventListener("meeting-closed", ({ window }) => {
+    console.log("[sdk] meeting-closed", window);
+    if (currentMeeting?.id === window.id) setMeeting(null);
+  });
+
+  // Anything the SDK reports as going wrong shows up in the terminal
+  RecallAiSdk.addEventListener("error", (event) => console.error("[sdk] error", event));
+
+  // 3. Ask our server which Recall region to use
   const response = await fetch(`${SERVER_URL}/api/config`);
   const { recallApiUrl } = await response.json();
 
-  // 3. Start the SDK. An empty list means no permission prompts on launch:
+  // 4. Start the SDK. An empty list means no permission prompts on launch:
   //    the user grants them from the Setup page instead.
   await RecallAiSdk.init({ apiUrl: recallApiUrl, acquirePermissionsOnStartup: [] });
   console.log(`Recall SDK started (${recallApiUrl})`);
@@ -54,6 +83,9 @@ async function startRecallSdk() {
 
 // Window asks: "what's the status of each permission?"
 ipcMain.handle("get-permissions", () => permissionStatus);
+
+// Window asks: "is there a meeting open right now?"
+ipcMain.handle("get-meeting", () => currentMeeting);
 
 // Window asks: "request this permission from macOS"
 ipcMain.handle("request-permission", (_event, permission: string) => {
