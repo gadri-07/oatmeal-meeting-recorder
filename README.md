@@ -27,6 +27,37 @@ This repo is meant to be read. Each feature was added in its own tagged commit, 
 └──────────────────────┘                   └──────────────────────┘  (via ngrok) └────────────┘
 ```
 
+Here's the full flow, step by step:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Meet as Google Meet
+    participant App as Your App + Recall SDK
+    participant Server as Your server
+    participant Recall as Recall.ai
+
+    Meet-->>App: SDK detects the Meet window
+    App->>Server: User clicks Start recording
+    Server->>Recall: Create SDK upload (API key)
+    Recall-->>Server: Upload token
+    Server-->>App: Upload token
+    App->>Recall: SDK records and uploads (Raw Media)
+    Note over App: User clicks Stop, upload finishes
+    Recall-->>Server: Webhook: sdk_upload.complete
+    Server->>Recall: Create transcript (diarized)
+    Recall-->>Server: Webhook: transcript.done
+    Server-->>App: Status update: Ready
+    App->>Server: User opens the recording
+    Server->>Recall: Get video link + transcript
+    Recall-->>Server: Video link + transcript
+    Server-->>App: Video + transcript
+```
+
+<sub>`- - -` response &nbsp;&nbsp;&nbsp;&nbsp; `───` request</sub>
+
+In more detail:
+
 1. **Detect.** The SDK watches for meeting windows and fires `meeting-detected`. The app enables **Start recording**.
 2. **Start.** The app asks the server for an upload. The server calls `POST /api/v1/sdk_upload/` with the API key and returns a one-time `upload_token`. The app calls `startRecording({ windowId, uploadToken })`.
 3. **Confirm the capture mode.** The SDK fires `recording-started` with `rawMedia: true` (Raw Media) or `false` (local capture). The badge in the app shows which.
@@ -100,9 +131,9 @@ This starts the server on `localhost:3001` and opens the app. You should see `Re
 
 Open **Setup** in the app:
 
-1. Grant **Accessibility** and **Microphone**. In development, macOS lists the app as **Electron**.
+1. Grant **Accessibility**. In development, macOS lists the app as **Electron**.
 2. Click **Enable Google Meet recording**. This grants the `browser-automation` permission that Raw Media needs. Chrome may restart once.
-3. **Screen recording** is optional. It's only used if Raw Media isn't available.
+3. **Microphone** and **Screen recording** are optional. They're only used if Raw Media isn't available.
 
 ### 7. Record
 

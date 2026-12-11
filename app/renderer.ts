@@ -82,8 +82,8 @@ let recordings: Recording[] = [];
 
 const permissions: Permission[] = [
   { id: "accessibility", name: "Accessibility", why: "Detects when a meeting window opens" },
-  { id: "microphone", name: "Microphone", why: "Records your voice" },
-  // Raw Media doesn't need this. It's the fallback if Raw Media can't start (local capture).
+  // Raw Media doesn't need these two. They're the fallback if Raw Media can't start (local capture).
+  { id: "microphone", name: "Microphone", why: "Only used if Raw Media isn't available", optional: true },
   { id: "screen-capture", name: "Screen recording", why: "Only used if Raw Media isn't available", optional: true },
 ];
 

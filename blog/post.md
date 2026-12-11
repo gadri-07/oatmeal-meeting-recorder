@@ -1,23 +1,25 @@
 # Build a Bot-Free Meeting Recorder with Diarization and Video Playback in Under 15 Minutes
 
-*By Samira Gadri*
+_By Samira Gadri_
 
 ![Oatmeal's recordings list, built with Recall.ai's Desktop Recording SDK](oatmeal-recordings.png)
 
-Granola established a norm with bot-free note-taking: no bot joins a meeting, but your laptop still quietly takes notes in the background. But meeting capture this way has its limitations. There's no recording to replay, and it's hard to tell reliably who said what when the group size increases or people talk over each other.
+Granola established a norm with bot-free note-taking: no bot joins a meeting, but the laptop still silently takes notes in the background. But meeting capture this way has its limitations. These apps often simplify to only keeping the transcription, and often without great speaker diarization (correctly labeling who said what). Recording the screen attempts to fill that gap, but it only captures what's in the viewport and often mixes everyone's voices together.
 
-In this post, I'll build a Granola-style recorder that fixes both, using Recall.ai's **[Raw Media](https://docs.recall.ai/docs/desktop-recording-sdk-raw-media)**, which gets audio and video straight from the meeting app instead of from your screen and speakers, and without a bot joining the call. You'll end up with a desktop app that records a Google Meet call and returns a video plus a transcript labeled by speaker, running in under 15 minutes.
+In this post, I'll build a Granola-style recorder that fixes both, using Recall.ai's **[Raw Media](https://docs.recall.ai/docs/desktop-recording-sdk-raw-media)**, which gets audio and video straight from the meeting app instead of from the screen and speakers, and without having a bot request to join the call.
+
+By the end, we'll have a desktop app that records a Google Meet call and returns a video, plus a transcript labeled by speaker. All running in under 15 minutes.
 
 ## Four ways to capture meeting data
 
 If you're building a meeting recorder or notetaker, there are four common ways to get audio, video and a transcript out of a call. They differ in what other people see, how good the data is, and how much you control.
 
-|                                               | What others see           | Speaker labels             | Who controls the data      |
-| --------------------------------------------- | ------------------------- | -------------------------- | -------------------------- |
-| **Native recording** (Meet's built-in Record) | A recording notice        | Good                       | The meeting host's account |
-| **[Meeting bot](https://docs.recall.ai/docs/bot-overview)**       | An extra participant tile | Good                       | You                        |
-| **Local capture** (Granola-style)             | Nothing                   | Mixed track + clues        | You                        |
-| **Raw Media**                                 | No bot tile               | Exact, from separate audio | You                        |
+|                                                             | What others see           | Speaker labels             | Who controls the data      |
+| ----------------------------------------------------------- | ------------------------- | -------------------------- | -------------------------- |
+| **Native recording** (Meet's built-in Record)               | A recording notice        | Good                       | The meeting host's account |
+| **[Meeting bot](https://docs.recall.ai/docs/bot-overview)** | An extra participant tile | Good                       | You                        |
+| **Local capture** (Granola-style)                           | Nothing                   | Mixed track + clues        | You                        |
+| **Raw Media**                                               | No bot tile               | Exact, from separate audio | You                        |
 
 Google Meet’s native recording is simple but limited to eligible Workspace plans and awkward for apps to access; meeting bots capture excellent media but appear as a visible extra participant; and local capture avoids bots but depends on the user’s setup and blends remote voices into one track. Raw Media combines the strengths: no bot in the call, with bot-quality media and a separate audio track for each participant.
 
@@ -256,7 +258,7 @@ In the Recall dashboard, add a webhook endpoint at `https://YOUR-NGROK-URL/webho
 npm run dev
 ```
 
-This starts the server and opens the app. Go to **Setup**, grant Accessibility and Microphone, then click **Enable Google Meet recording**. Your browser may restart once. In development, macOS lists the app as "Electron".
+This starts the server and opens the app. Go to **Setup**, grant Accessibility, then click **Enable Google Meet recording**. Your browser may restart once. In development, macOS lists the app as "Electron".
 
 ### 5. Record a meeting
 
