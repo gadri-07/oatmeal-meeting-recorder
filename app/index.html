@@ -1,11 +1,76 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'" />
-    <title>Oatmeal Meeting Recorder</title>
+    <title>Oatmeal</title>
+    <link rel="icon" href="assets/favicon.svg" />
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <h1>Hello from Oatmeal 👋</h1>
+    <!-- Left sidebar: app name, navigation -->
+    <aside class="sidebar">
+      <div class="drag-region"></div>
+      <div class="brand"><img src="assets/logo.svg" alt="" class="brand-logo" />Oatmeal</div>
+      <nav>
+        <button class="nav-item active" data-view="recordings">Recordings</button>
+        <button class="nav-item" data-view="setup">Setup <span id="setup-dot" class="nav-dot hidden"></span></button>
+      </nav>
+
+      <!-- TEMP (step 2 only): lets you preview meeting states before the SDK is wired up -->
+      <div class="preview">
+        <label for="preview-meeting">Preview meeting state</label>
+        <select id="preview-meeting">
+          <option value="none">No meeting open</option>
+          <option value="detected">Google Meet detected</option>
+          <option value="recording">Recording</option>
+        </select>
+      </div>
+
+      <p class="powered-by">Powered by Recall.ai</p>
+    </aside>
+
+    <main>
+      <!-- Top bar: live recording indicator on the left, the one Start/Stop button on the right -->
+      <header class="topbar">
+        <div id="live-indicator" class="live-indicator"></div>
+        <button id="record-button" class="record-button"></button>
+      </header>
+
+      <!-- View 1: list of recordings -->
+      <section id="view-recordings" class="view">
+        <div id="meeting-banner" class="banner"></div>
+        <h1>Recordings</h1>
+        <div id="recordings-list"></div>
+      </section>
+
+      <!-- View 2: one recording (video + transcript) -->
+      <section id="view-detail" class="view hidden">
+        <button id="back-button" class="back-button">← Recordings</button>
+        <div id="detail"></div>
+      </section>
+
+      <!-- View 3: permissions and Raw Media setup -->
+      <section id="view-setup" class="view hidden">
+        <h1>Setup</h1>
+        <p class="muted">Oatmeal needs these macOS permissions before it can record.</p>
+        <div id="permissions-list" class="card"></div>
+
+        <h2>Google Meet recording</h2>
+        <div class="card raw-media-card">
+          <div>
+            <p class="row-title">Raw Media for Google Meet</p>
+            <p class="muted small">
+              Captures each participant's audio straight from Meet in Chrome, so the transcript
+              knows exactly who said what. No bot joins the call.
+            </p>
+          </div>
+          <span id="raw-media-status" class="setup-status"></span>
+          <button id="enable-meet-button" class="secondary-button">Enable Google Meet recording</button>
+        </div>
+      </section>
+    </main>
+
+    <script src="../dist/app/renderer.js"></script>
   </body>
 </html>
