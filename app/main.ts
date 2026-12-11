@@ -23,6 +23,18 @@ const permissionStatus: Record<string, string> = {};
 // If several meetings are open, we simply keep the most recent one.
 let currentMeeting: RecallAiSdkWindow | null = null;
 
+// A readable name for a meeting: its real title if Meet gives one (e.g. a calendar event name),
+// otherwise the meeting code from its URL, e.g. "Meet xki-gxdk-hrm".
+function meetingTitle(meeting: RecallAiSdkWindow): string {
+  const meetCode = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/;
+  const title = meeting.title?.replace(/^(Google )?Meet\s*[-–:]\s*/, "").trim();
+  if (title && meetCode.test(title)) return `Meet ${title}`;
+  if (title && title !== "Meet" && title !== "Google Meet") return title;
+
+  const code = meeting.url?.match(/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/)?.[1];
+  return code ? `Meet ${code}` : "Google Meet";
+}
+
 function setMeeting(meeting: RecallAiSdkWindow | null) {
   currentMeeting = meeting;
   win?.webContents.send("meeting", meeting);
@@ -101,9 +113,19 @@ async function startRecallSdk() {
     setMeeting(window);
   });
 
-  RecallAiSdk.addEventListener("meeting-updated", ({ window }) => {
+  RecallAiSdk.addEventListener("meeting-updated", async ({ window }) => {
     console.log("[sdk] meeting-updated", window);
-    if (currentMeeting?.id === window.id) setMeeting(window); // e.g. the title became available
+    if (currentMeeting?.id !== window.id) return;
+    setMeeting(window); // e.g. the title or URL became available
+
+    // If we're recording this meeting, give the recording the better name too
+    if (activeRecording?.windowId === window.id) {
+      await api(`/api/recordings/${activeRecording.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title: meetingTitle(window) }),
+      });
+      notifyRecordingsChanged();
+    }
   });
 
   RecallAiSdk.addEventListener("meeting-closed", ({ window }) => {
@@ -172,7 +194,7 @@ ipcMain.handle("start-recording", async () => {
   // 1. Our server creates an SDK upload with Recall (it has the API key) and returns a one-time upload token
   const { recording, uploadToken } = await api<{ recording: { id: string }; uploadToken: string }>("/api/recordings", {
     method: "POST",
-    body: JSON.stringify({ title: currentMeeting.title || "Google Meet" }),
+    body: JSON.stringify({ title: meetingTitle(currentMeeting) }),
   });
   activeRecording = { id: recording.id, windowId, rawMedia: null };
   notifyRecordingsChanged();

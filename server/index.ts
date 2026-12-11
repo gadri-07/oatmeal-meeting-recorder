@@ -86,11 +86,12 @@ app.post("/api/recordings", async (req, res) => {
   }
 });
 
-// The app reports what the SDK told it: capture mode, and when recording ended.
+// The app reports what the SDK told it: capture mode, meeting title, and when recording ended.
 // Only these fields can be changed from the app.
 app.patch("/api/recordings/:id", (req, res) => {
-  const { rawMedia, status, endedAt } = req.body ?? {};
+  const { rawMedia, status, endedAt, title } = req.body ?? {};
   const changes: Partial<Recording> = {};
+  if (typeof title === "string" && title.trim()) changes.title = title.trim().slice(0, 200);
   if (typeof rawMedia === "boolean") changes.rawMedia = rawMedia;
   if (status === "uploading" || status === "failed") changes.status = status;
   if (typeof endedAt === "string") changes.endedAt = endedAt;
