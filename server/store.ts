@@ -14,6 +14,8 @@ export interface Recording {
   endedAt: string | null;
   status: RecordingStatus;
   rawMedia: boolean | null; // null until the SDK reports which capture mode it used
+  transcriptId: string | null; // set when Recall finishes the transcript
+  transcriptFailed: boolean;
 }
 
 const DATA_DIR = join(process.cwd(), "data");
@@ -36,6 +38,10 @@ export function listRecordings(): Recording[] {
 
 export function addRecording(recording: Recording) {
   writeAll([...readAll(), recording]);
+}
+
+export function findByRecordingId(recordingId: string): Recording | undefined {
+  return readAll().find((r) => r.recordingId === recordingId);
 }
 
 export function updateRecording(id: string, changes: Partial<Recording>): Recording | null {

@@ -1,7 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import type { Response } from "express";
-import { RECALL_API_URL, createSdkUpload, getVideoUrl } from "./recall";
+import { RECALL_API_URL, createSdkUpload, getTranscriptTurns, getVideoUrl } from "./recall";
 import { addRecording, listRecordings, updateRecording, type Recording } from "./store";
 import { handleRecallWebhook, isFromRecall } from "./webhooks";
 
@@ -36,10 +36,12 @@ app.post("/webhooks/recall", express.raw({ type: "*/*" }), (req, res) => {
   if (!secret) console.warn("[webhook] RECALL_WEBHOOK_SECRET not set, so not verifying signatures");
 
   const payload = JSON.parse(req.body.toString("utf8"));
-  console.log(`[webhook] ${payload.event}`, payload.data?.sdk_upload?.id ?? "");
-  res.sendStatus(200); // answer quickly so Recall doesn't retry
+  console.log(`[webhook] ${payload.event}`, payload.data?.recording?.id ?? "");
+  res.sendStatus(200); // answer quickly so Recall doesn't retry, then do the work
 
-  if (handleRecallWebhook(payload)) broadcastRecordingsChanged();
+  handleRecallWebhook(payload)
+    .then((changed) => changed && broadcastRecordingsChanged())
+    .catch((error) => console.error("[webhook] failed to handle:", error));
 });
 
 app.use(express.json()); // read JSON request bodies (for the routes below)
@@ -73,6 +75,8 @@ app.post("/api/recordings", async (req, res) => {
       endedAt: null,
       status: "recording",
       rawMedia: null,
+      transcriptId: null,
+      transcriptFailed: false,
     };
     addRecording(recording);
     res.json({ recording, uploadToken: upload.upload_token });
@@ -108,6 +112,21 @@ app.get("/api/recordings/:id/video", async (req, res) => {
   }
   try {
     res.json({ url: await getVideoUrl(recording.recordingId) });
+  } catch (error) {
+    console.error(error);
+    res.status(502).json({ error: (error as Error).message });
+  }
+});
+
+// The speaker-labeled transcript, as simple turns: [{ speaker, time, text }]
+app.get("/api/recordings/:id/transcript", async (req, res) => {
+  const recording = listRecordings().find((r) => r.id === req.params.id);
+  if (!recording?.transcriptId) {
+    res.status(404).json({ error: "Transcript not ready" });
+    return;
+  }
+  try {
+    res.json({ turns: await getTranscriptTurns(recording.transcriptId) });
   } catch (error) {
     console.error(error);
     res.status(502).json({ error: (error as Error).message });

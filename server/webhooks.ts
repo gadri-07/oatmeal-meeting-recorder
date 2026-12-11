@@ -3,7 +3,8 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
-import { updateRecording } from "./store";
+import { createTranscript } from "./recall";
+import { findByRecordingId, updateRecording } from "./store";
 
 // Recall signs every webhook: HMAC-SHA256 of "{id}.{timestamp}.{raw body}" with your verification secret.
 // Newer workspaces send webhook-* headers; older ones send svix-* headers. Same math.
@@ -23,26 +24,54 @@ export function isFromRecall(rawBody: Buffer, headers: IncomingHttpHeaders, secr
   });
 }
 
-// The body Recall sends for Desktop SDK upload events
-interface SdkUploadWebhook {
-  event: string; // "sdk_upload.complete", "sdk_upload.failed", ...
+// The body Recall sends. Upload events carry sdk_upload + recording; transcript events carry transcript + recording.
+interface RecallWebhook {
+  event: string; // "sdk_upload.complete", "transcript.done", ...
   data: {
-    recording: { id: string };
-    sdk_upload: { id: string };
+    recording?: { id: string };
+    sdk_upload?: { id: string };
+    transcript?: { id: string };
   };
 }
 
 // Returns true if a recording changed (so the app should refresh)
-export function handleRecallWebhook(payload: SdkUploadWebhook): boolean {
-  const uploadId = payload.data?.sdk_upload?.id;
+export async function handleRecallWebhook(payload: RecallWebhook): Promise<boolean> {
+  const uploadId = payload.data?.sdk_upload?.id ?? "";
   const recordingId = payload.data?.recording?.id ?? null;
 
   switch (payload.event) {
-    case "sdk_upload.complete":
-      // The upload is processed: the video is ready to fetch from Recall
-      return updateRecording(uploadId, { status: "ready", recordingId }) !== null;
+    // 1. Upload processed: the video is ready. Now ask Recall for a speaker-labeled transcript.
+    case "sdk_upload.complete": {
+      const recording = updateRecording(uploadId, { status: "transcribing", recordingId });
+      if (!recording || !recordingId) return false;
+      try {
+        await createTranscript(recordingId);
+      } catch (error) {
+        console.error("[webhook] couldn't start the transcript:", error);
+        updateRecording(uploadId, { status: "ready", transcriptFailed: true }); // the video still works
+      }
+      return true;
+    }
+
     case "sdk_upload.failed":
       return updateRecording(uploadId, { status: "failed", recordingId }) !== null;
+
+    // 2. Transcript finished: save its ID so the app can show it
+    case "transcript.done": {
+      const recording = recordingId ? findByRecordingId(recordingId) : undefined;
+      if (!recording) return false;
+      updateRecording(recording.id, { status: "ready", transcriptId: payload.data.transcript?.id ?? null });
+      return true;
+    }
+
+    // Transcription failed: keep the recording playable, just flag the transcript
+    case "transcript.failed": {
+      const recording = recordingId ? findByRecordingId(recordingId) : undefined;
+      if (!recording) return false;
+      updateRecording(recording.id, { status: "ready", transcriptFailed: true });
+      return true;
+    }
+
     default:
       return false; // other events (e.g. recording_started) are already handled by the SDK in the app
   }

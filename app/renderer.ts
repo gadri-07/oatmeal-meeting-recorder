@@ -26,7 +26,8 @@ interface Recording {
   endedAt: string | null;
   status: RecordingStatus;
   rawMedia: boolean | null; // true = Raw Media, false = local capture, null = not known yet
-  transcript?: TranscriptTurn[]; // added in a later step
+  transcriptId: string | null; // set when Recall finishes the transcript
+  transcriptFailed: boolean;
 }
 
 interface Permission {
@@ -67,6 +68,7 @@ interface Window {
     listRecordings(): Promise<Recording[]>;
     onRecordingsChanged(callback: () => void): void;
     getVideoUrl(id: string): Promise<string | null>;
+    getTranscript(id: string): Promise<TranscriptTurn[]>;
   };
 }
 
@@ -286,26 +288,22 @@ function renderDetail(id: string, scrollToTop = true) {
     })
     .join("");
 
-  // Once Recall has processed the upload, ask (through main → server → Recall) for a fresh video link
-  const video =
-    rec.status === "ready"
-      ? `<div id="video-slot" class="video-placeholder">Loading video…</div>`
-      : `<div class="video-placeholder">The video appears once the upload is processed.</div>`;
+  // Once Recall has processed the upload (Transcribing or Ready), the video can play.
+  // We ask (through main → server → Recall) for a fresh video link.
+  const videoReady = rec.status === "transcribing" || rec.status === "ready";
+  const video = videoReady
+    ? `<div id="video-slot" class="video-placeholder">Loading video…</div>`
+    : `<div class="video-placeholder">The video appears once the upload is processed.</div>`;
 
   let transcript: string;
-  const turns = rec.transcript ?? [];
-  if (turns.length > 0) {
-    transcript = turns
-      .map(
-        (turn) => `
-        <div class="turn">
-          <span class="speaker">${escapeHtml(turn.speaker)}<span class="turn-time">${turn.time}</span></span>
-          <p>${escapeHtml(turn.text)}</p>
-        </div>`,
-      )
-      .join("");
+  if (rec.transcriptId) {
+    transcript = `<p id="transcript-slot" class="muted">Loading transcript…</p>`;
+  } else if (rec.transcriptFailed) {
+    transcript = `<p class="muted">Transcription failed. The video is still available.</p>`;
   } else if (rec.status === "failed") {
     transcript = `<p class="muted">This recording failed to upload, so there's no transcript.</p>`;
+  } else if (rec.status === "transcribing") {
+    transcript = `<p class="muted">Recall is transcribing each speaker's audio…</p>`;
   } else {
     transcript = `<p class="muted">The transcript appears here when Recall finishes processing.</p>`;
   }
@@ -334,10 +332,35 @@ function renderDetail(id: string, scrollToTop = true) {
     setTimeout(() => (copyButton.textContent = "Copy"), 1500);
   });
 
-  if (rec.status === "ready") loadVideo(rec.id);
+  if (videoReady) loadVideo(rec.id);
+  if (rec.transcriptId) loadTranscript(rec.id);
 
   showView("detail", scrollToTop);
   openRecording = { id: rec.id, status: rec.status };
+}
+
+// Fetch the speaker-labeled transcript and show it as turns: "Sam  0:04  Thanks for jumping on…"
+async function loadTranscript(id: string) {
+  const turns = await window.oatmeal.getTranscript(id).catch(() => null);
+  const slot = document.getElementById("transcript-slot");
+  if (!slot) return; // the user left the detail view
+  if (!turns) {
+    slot.textContent = "Couldn't load the transcript.";
+    return;
+  }
+  if (turns.length === 0) {
+    slot.textContent = "No speech was detected in this recording.";
+    return;
+  }
+  slot.outerHTML = turns
+    .map(
+      (turn) => `
+      <div class="turn">
+        <span class="speaker">${escapeHtml(turn.speaker)}<span class="turn-time">${escapeHtml(turn.time)}</span></span>
+        <p>${escapeHtml(turn.text)}</p>
+      </div>`,
+    )
+    .join("");
 }
 
 async function loadVideo(id: string) {

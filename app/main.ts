@@ -203,6 +203,12 @@ ipcMain.handle("get-recording-state", () => ({
 // Window asks: "what recordings are there?"
 ipcMain.handle("list-recordings", () => api("/api/recordings"));
 
+// Window asks: "give me this recording's speaker-labeled transcript"
+ipcMain.handle("get-transcript", async (_event, id: string) => {
+  const { turns } = await api<{ turns: unknown[] }>(`/api/recordings/${encodeURIComponent(id)}/transcript`);
+  return turns;
+});
+
 // Window asks: "give me a link to this recording's video"
 ipcMain.handle("get-video-url", async (_event, id: string) => {
   const { url } = await api<{ url: string | null }>(`/api/recordings/${encodeURIComponent(id)}/video`);

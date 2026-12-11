@@ -34,4 +34,6 @@ contextBridge.exposeInMainWorld("oatmeal", {
   },
 
   getVideoUrl: (id: string) => ipcRenderer.invoke("get-video-url", id),
+
+  getTranscript: (id: string) => ipcRenderer.invoke("get-transcript", id),
 });
