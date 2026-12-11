@@ -1,12 +1,48 @@
 import "dotenv/config";
 import express from "express";
-import { RECALL_API_URL, createSdkUpload } from "./recall";
+import type { Response } from "express";
+import { RECALL_API_URL, createSdkUpload, getVideoUrl } from "./recall";
 import { addRecording, listRecordings, updateRecording, type Recording } from "./store";
+import { handleRecallWebhook, isFromRecall } from "./webhooks";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 
-app.use(express.json()); // read JSON request bodies
+// ---------- Live updates to the app (Server-Sent Events) ----------
+// The app keeps one connection open to /api/events. When a webhook changes a recording,
+// we write a line to every open connection so the app refreshes right away.
+const eventClients = new Set<Response>();
+
+function broadcastRecordingsChanged() {
+  for (const client of eventClients) client.write("data: recordings-changed\n\n");
+}
+
+app.get("/api/events", (req, res) => {
+  res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  res.flushHeaders();
+  eventClients.add(res);
+  req.on("close", () => eventClients.delete(res));
+});
+
+// ---------- Webhooks from Recall ----------
+// Must come before express.json(): checking the signature needs the raw, unparsed body.
+app.post("/webhooks/recall", express.raw({ type: "*/*" }), (req, res) => {
+  const secret = process.env.RECALL_WEBHOOK_SECRET;
+  if (secret && !isFromRecall(req.body, req.headers, secret)) {
+    console.warn("[webhook] rejected: bad signature");
+    res.sendStatus(400);
+    return;
+  }
+  if (!secret) console.warn("[webhook] RECALL_WEBHOOK_SECRET not set, so not verifying signatures");
+
+  const payload = JSON.parse(req.body.toString("utf8"));
+  console.log(`[webhook] ${payload.event}`, payload.data?.sdk_upload?.id ?? "");
+  res.sendStatus(200); // answer quickly so Recall doesn't retry
+
+  if (handleRecallWebhook(payload)) broadcastRecordingsChanged();
+});
+
+app.use(express.json()); // read JSON request bodies (for the routes below)
 
 // A simple "are you alive?" check
 app.get("/health", (_req, res) => {
@@ -61,6 +97,21 @@ app.patch("/api/recordings/:id", (req, res) => {
     return;
   }
   res.json(recording);
+});
+
+// A fresh link to the recording's video (Recall's links expire, so we don't store them)
+app.get("/api/recordings/:id/video", async (req, res) => {
+  const recording = listRecordings().find((r) => r.id === req.params.id);
+  if (!recording?.recordingId) {
+    res.status(404).json({ error: "Recording not found" });
+    return;
+  }
+  try {
+    res.json({ url: await getVideoUrl(recording.recordingId) });
+  } catch (error) {
+    console.error(error);
+    res.status(502).json({ error: (error as Error).message });
+  }
 });
 
 app.listen(PORT, () => {

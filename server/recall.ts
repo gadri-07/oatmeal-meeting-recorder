@@ -41,3 +41,17 @@ export function createSdkUpload(): Promise<SdkUpload> {
     }),
   });
 }
+
+// Recall's recording object. media_shortcuts has ready-made links to each output.
+interface RecallRecording {
+  id: string;
+  media_shortcuts?: {
+    video_mixed?: { status?: { code: string }; data?: { download_url: string } } | null;
+  };
+}
+
+// A fresh link to the meeting's MP4. Links expire, so we ask for a new one each time.
+export async function getVideoUrl(recordingId: string): Promise<string | null> {
+  const recording = await recallFetch<RecallRecording>(`recording/${recordingId}/`);
+  return recording.media_shortcuts?.video_mixed?.data?.download_url ?? null;
+}

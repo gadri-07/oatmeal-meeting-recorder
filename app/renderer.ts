@@ -66,6 +66,7 @@ interface Window {
     onRecordingState(callback: (state: CaptureState) => void): void;
     listRecordings(): Promise<Recording[]>;
     onRecordingsChanged(callback: () => void): void;
+    getVideoUrl(id: string): Promise<string | null>;
   };
 }
 
@@ -94,6 +95,7 @@ let currentMeeting: Meeting | null = null;
 let recordingStartedAt = 0;
 let liveRawMedia: boolean | null = null; // capture mode of the recording in progress
 let starting = false; // waiting for the server + SDK after clicking Start
+let openRecording: { id: string; status: RecordingStatus } | null = null; // shown in the detail view
 let timerId: number | undefined;
 
 // ---------- Small helpers ----------
@@ -170,8 +172,9 @@ function showError(message: string | null) {
 
 // ---------- Views ----------
 
-function showView(name: "recordings" | "detail" | "setup") {
-  document.querySelector("main")?.scrollTo(0, 0); // start each view at the top
+function showView(name: "recordings" | "detail" | "setup", scrollToTop = true) {
+  if (scrollToTop) document.querySelector("main")?.scrollTo(0, 0); // start each view at the top
+  if (name !== "detail") openRecording = null;
   for (const view of ["recordings", "detail", "setup"]) {
     byId(`view-${view}`).classList.toggle("hidden", view !== name);
   }
@@ -265,7 +268,7 @@ function renderList() {
 }
 
 // One recording: status timeline, video, transcript.
-function renderDetail(id: string) {
+function renderDetail(id: string, scrollToTop = true) {
   const rec = recordings.find((r) => r.id === id);
   if (!rec) return;
 
@@ -283,9 +286,10 @@ function renderDetail(id: string) {
     })
     .join("");
 
+  // Once Recall has processed the upload, ask (through main → server → Recall) for a fresh video link
   const video =
     rec.status === "ready"
-      ? `<div class="video-placeholder">Video player goes here</div>`
+      ? `<div id="video-slot" class="video-placeholder">Loading video…</div>`
       : `<div class="video-placeholder">The video appears once the upload is processed.</div>`;
 
   let transcript: string;
@@ -330,7 +334,25 @@ function renderDetail(id: string) {
     setTimeout(() => (copyButton.textContent = "Copy"), 1500);
   });
 
-  showView("detail");
+  if (rec.status === "ready") loadVideo(rec.id);
+
+  showView("detail", scrollToTop);
+  openRecording = { id: rec.id, status: rec.status };
+}
+
+async function loadVideo(id: string) {
+  const url = await window.oatmeal.getVideoUrl(id).catch(() => null);
+  const slot = document.getElementById("video-slot");
+  if (!slot) return; // the user left the detail view
+  if (!url) {
+    slot.textContent = "The video isn't available yet.";
+    return;
+  }
+  const player = document.createElement("video");
+  player.className = "video-player";
+  player.controls = true;
+  player.src = url;
+  slot.replaceWith(player);
 }
 
 // What to show on the right of a permission row, based on its real status
@@ -438,6 +460,10 @@ window.oatmeal.getRecordingState().then(onRecordingState);
 async function loadRecordings() {
   recordings = await window.oatmeal.listRecordings();
   renderList();
+
+  // If a recording is open and its status changed (e.g. a webhook marked it Ready), redraw it in place
+  const updated = openRecording && recordings.find((r) => r.id === openRecording!.id);
+  if (updated && updated.status !== openRecording!.status) renderDetail(updated.id, false);
 }
 
 window.oatmeal.onRecordingsChanged(loadRecordings);

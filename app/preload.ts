@@ -32,4 +32,6 @@ contextBridge.exposeInMainWorld("oatmeal", {
   onRecordingsChanged: (callback: () => void) => {
     ipcRenderer.on("recordings-changed", () => callback());
   },
+
+  getVideoUrl: (id: string) => ipcRenderer.invoke("get-video-url", id),
 });

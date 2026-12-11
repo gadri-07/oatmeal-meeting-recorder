@@ -54,6 +54,23 @@ function notifyRecordingsChanged() {
   win?.webContents.send("recordings-changed");
 }
 
+// Keep a live connection to our server. When a Recall webhook changes a recording,
+// the server sends a line here, and we tell the window to refresh its list.
+async function listenToServerEvents() {
+  try {
+    const response = await fetch(`${SERVER_URL}/api/events`);
+    const reader = response.body!.getReader();
+    while (true) {
+      const { done } = await reader.read();
+      if (done) break;
+      notifyRecordingsChanged();
+    }
+  } catch {
+    // Server not up yet, or it restarted (tsx watch). Try again shortly.
+  }
+  setTimeout(listenToServerEvents, 2000);
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1100,
@@ -186,10 +203,17 @@ ipcMain.handle("get-recording-state", () => ({
 // Window asks: "what recordings are there?"
 ipcMain.handle("list-recordings", () => api("/api/recordings"));
 
+// Window asks: "give me a link to this recording's video"
+ipcMain.handle("get-video-url", async (_event, id: string) => {
+  const { url } = await api<{ url: string | null }>(`/api/recordings/${encodeURIComponent(id)}/video`);
+  return url;
+});
+
 app.whenReady().then(async () => {
   // macOS: show our icon in the Dock instead of the default Electron one while running in dev
   app.dock?.setIcon(ICON_PATH);
   createWindow();
+  listenToServerEvents();
 
   try {
     await startRecallSdk();
