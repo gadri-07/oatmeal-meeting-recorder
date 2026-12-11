@@ -28,6 +28,32 @@ function setMeeting(meeting: RecallAiSdkWindow | null) {
   win?.webContents.send("meeting", meeting);
 }
 
+// The recording in progress (null = not recording)
+let activeRecording: { id: string; windowId: string; rawMedia: boolean | null } | null = null;
+
+// Calls our own server (server/index.ts). The server is the only one that talks to Recall's API.
+async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${SERVER_URL}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json" },
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error ?? `Server error ${response.status}`);
+  return body;
+}
+
+function sendRecordingState() {
+  win?.webContents.send("recording-state", {
+    recording: activeRecording !== null,
+    rawMedia: activeRecording?.rawMedia ?? null,
+  });
+}
+
+// Tells the window to reload its list of recordings
+function notifyRecordingsChanged() {
+  win?.webContents.send("recordings-changed");
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1100,
@@ -68,14 +94,41 @@ async function startRecallSdk() {
     if (currentMeeting?.id === window.id) setMeeting(null);
   });
 
+  // 3. Recording: the SDK confirms capture started (and which mode), and later that it ended
+  RecallAiSdk.addEventListener("recording-started", async ({ window, rawMedia }) => {
+    console.log("[sdk] recording-started", { windowId: window.id, rawMedia });
+    if (!activeRecording || activeRecording.windowId !== window.id) return;
+
+    // rawMedia is the source of truth: true = Raw Media, false = local capture (fallback)
+    activeRecording.rawMedia = rawMedia;
+    sendRecordingState();
+    await api(`/api/recordings/${activeRecording.id}`, { method: "PATCH", body: JSON.stringify({ rawMedia }) });
+    notifyRecordingsChanged();
+  });
+
+  RecallAiSdk.addEventListener("recording-ended", async ({ window }) => {
+    console.log("[sdk] recording-ended", { windowId: window.id });
+    if (!activeRecording || activeRecording.windowId !== window.id) return;
+
+    const { id } = activeRecording;
+    activeRecording = null;
+    sendRecordingState();
+    // Capture is over. The SDK finishes uploading in the background; Recall's webhooks take it from here.
+    await api(`/api/recordings/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "uploading", endedAt: new Date().toISOString() }),
+    });
+    notifyRecordingsChanged();
+  });
+
   // Anything the SDK reports as going wrong shows up in the terminal
   RecallAiSdk.addEventListener("error", (event) => console.error("[sdk] error", event));
 
-  // 3. Ask our server which Recall region to use
+  // 4. Ask our server which Recall region to use
   const response = await fetch(`${SERVER_URL}/api/config`);
   const { recallApiUrl } = await response.json();
 
-  // 4. Start the SDK. An empty list means no permission prompts on launch:
+  // 5. Start the SDK. An empty list means no permission prompts on launch:
   //    the user grants them from the Setup page instead.
   await RecallAiSdk.init({ apiUrl: recallApiUrl, acquirePermissionsOnStartup: [] });
   console.log(`Recall SDK started (${recallApiUrl})`);
@@ -93,6 +146,46 @@ ipcMain.handle("request-permission", (_event, permission: string) => {
   return RecallAiSdk.requestPermission(permission);
 });
 
+// Window asks: "start recording the detected meeting"
+ipcMain.handle("start-recording", async () => {
+  if (!currentMeeting) throw new Error("No meeting detected. Join a Google Meet in Chrome first.");
+  if (activeRecording) throw new Error("Already recording.");
+  const windowId = currentMeeting.id;
+
+  // 1. Our server creates an SDK upload with Recall (it has the API key) and returns a one-time upload token
+  const { recording, uploadToken } = await api<{ recording: { id: string }; uploadToken: string }>("/api/recordings", {
+    method: "POST",
+    body: JSON.stringify({ title: currentMeeting.title || "Google Meet" }),
+  });
+  activeRecording = { id: recording.id, windowId, rawMedia: null };
+  notifyRecordingsChanged();
+
+  // 2. The SDK records this meeting window and uploads to Recall as it goes.
+  //    It picks Raw Media automatically when it can; "recording-started" tells us which mode it used.
+  try {
+    await RecallAiSdk.startRecording({ windowId, uploadToken });
+  } catch (error) {
+    activeRecording = null;
+    await api(`/api/recordings/${recording.id}`, { method: "PATCH", body: JSON.stringify({ status: "failed" }) });
+    notifyRecordingsChanged();
+    throw error;
+  }
+});
+
+// Window asks: "stop recording" (closing the meeting also stops it automatically)
+ipcMain.handle("stop-recording", async () => {
+  if (activeRecording) await RecallAiSdk.stopRecording({ windowId: activeRecording.windowId });
+});
+
+// Window asks: "am I recording right now?" (e.g. after a reload)
+ipcMain.handle("get-recording-state", () => ({
+  recording: activeRecording !== null,
+  rawMedia: activeRecording?.rawMedia ?? null,
+}));
+
+// Window asks: "what recordings are there?"
+ipcMain.handle("list-recordings", () => api("/api/recordings"));
+
 app.whenReady().then(async () => {
   // macOS: show our icon in the Dock instead of the default Electron one while running in dev
   app.dock?.setIcon(ICON_PATH);
@@ -101,7 +194,7 @@ app.whenReady().then(async () => {
   try {
     await startRecallSdk();
   } catch (error) {
-    console.error("Couldn't start the Recall SDK. Is the server running? (npm run dev starts both)", error);
+    console.error("Couldn't start the Recall SDK:", error);
   }
 });
 

@@ -593,3 +593,14 @@ main {
   font-weight: 500;
   vertical-align: 2px;
 }
+
+/* ---------- Errors ---------- */
+
+.error-message {
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #fde8e8;
+  color: #b4232a;
+  font-size: 13px;
+}

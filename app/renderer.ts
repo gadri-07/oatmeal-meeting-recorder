@@ -17,14 +17,16 @@ interface TranscriptTurn {
   text: string;
 }
 
+// Matches what the server stores (server/store.ts)
 interface Recording {
-  id: string;
+  id: string; // Recall's SDK upload ID
+  recordingId: string | null; // Recall's recording ID
   title: string;
-  startedAt: Date;
-  durationMinutes: number;
+  startedAt: string;
+  endedAt: string | null;
   status: RecordingStatus;
-  rawMedia: boolean; // true = Raw Media, false = local capture
-  transcript: TranscriptTurn[];
+  rawMedia: boolean | null; // true = Raw Media, false = local capture, null = not known yet
+  transcript?: TranscriptTurn[]; // added in a later step
 }
 
 interface Permission {
@@ -44,6 +46,12 @@ interface Meeting {
   url?: string;
 }
 
+// Whether we're recording right now, and in which capture mode
+interface CaptureState {
+  recording: boolean;
+  rawMedia: boolean | null;
+}
+
 // What preload.ts exposes on window.oatmeal
 interface Window {
   oatmeal: {
@@ -52,6 +60,12 @@ interface Window {
     onPermissionStatus(callback: (update: { permission: string; status: SdkPermissionStatus }) => void): void;
     getMeeting(): Promise<Meeting | null>;
     onMeeting(callback: (meeting: Meeting | null) => void): void;
+    startRecording(): Promise<void>;
+    stopRecording(): Promise<void>;
+    getRecordingState(): Promise<CaptureState>;
+    onRecordingState(callback: (state: CaptureState) => void): void;
+    listRecordings(): Promise<Recording[]>;
+    onRecordingsChanged(callback: () => void): void;
   };
 }
 
@@ -60,9 +74,8 @@ interface Window {
 const today = new Date();
 const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-// Recordings start empty. From step 5 on, each Start/Stop adds one here,
-// and Recall's webhooks move it from Uploading to Ready.
-const recordings: Recording[] = [];
+// Loaded from our server. Each Start adds one; Recall's webhooks move it from Uploading to Ready.
+let recordings: Recording[] = [];
 
 const permissions: Permission[] = [
   { id: "accessibility", name: "Accessibility", why: "Detects when a meeting window opens" },
@@ -79,6 +92,8 @@ const permissionStatus: Record<string, SdkPermissionStatus> = {};
 let meetingState: MeetingState = "none";
 let currentMeeting: Meeting | null = null;
 let recordingStartedAt = 0;
+let liveRawMedia: boolean | null = null; // capture mode of the recording in progress
+let starting = false; // waiting for the server + SDK after clicking Start
 let timerId: number | undefined;
 
 // ---------- Small helpers ----------
@@ -128,10 +143,29 @@ function statusPill(status: RecordingStatus): string {
   return `<span class="pill ${status}">${STATUS_LABELS[status]}</span>`;
 }
 
-function captureBadge(rawMedia: boolean): string {
+function captureBadge(rawMedia: boolean | null): string {
+  if (rawMedia === null) return ""; // the SDK hasn't said yet
   return rawMedia
     ? `<span class="badge raw-media">Raw Media</span>`
     : `<span class="badge">Local capture</span>`;
+}
+
+function durationText(rec: Recording): string {
+  if (!rec.endedAt) return "In progress";
+  const minutes = Math.max(1, Math.round((Date.parse(rec.endedAt) - Date.parse(rec.startedAt)) / 60000));
+  return `${minutes} min`;
+}
+
+// Errors from main arrive as "Error invoking remote method 'x': Error: message". Keep just the message.
+function cleanError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+}
+
+function showError(message: string | null) {
+  const el = byId("error-message");
+  el.textContent = message ?? "";
+  el.classList.toggle("hidden", !message);
 }
 
 // ---------- Views ----------
@@ -158,7 +192,12 @@ function renderTopbar() {
     button.className = "record-button stop";
     button.textContent = "■ Stop";
     button.title = "";
-    indicator.innerHTML = `<span class="red-dot"></span><span class="timer">${elapsed()}</span>${captureBadge(true)}`;
+    indicator.innerHTML = `<span class="red-dot"></span><span class="timer">${elapsed()}</span>${captureBadge(liveRawMedia)}`;
+  } else if (starting) {
+    button.disabled = true;
+    button.className = "record-button";
+    button.textContent = "Starting…";
+    indicator.innerHTML = "";
   } else {
     button.disabled = meetingState === "none" || setupNeeded();
     button.className = "record-button";
@@ -200,12 +239,12 @@ function renderList() {
     return;
   }
 
-  const sorted = [...recordings].sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime());
+  const sorted = [...recordings].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   let html = "";
   let lastLabel = "";
 
   for (const rec of sorted) {
-    const label = dateLabel(rec.startedAt);
+    const label = dateLabel(new Date(rec.startedAt));
     if (label !== lastLabel) {
       html += `<p class="date-label">${label}</p>`;
       lastLabel = label;
@@ -215,10 +254,10 @@ function renderList() {
         <span class="file-icon">🎙</span>
         <span class="row-main">
           <p class="row-title">${escapeHtml(rec.title)}</p>
-          <p class="row-sub">Google Meet · ${rec.durationMinutes} min</p>
+          <p class="row-sub">Google Meet · ${durationText(rec)}</p>
         </span>
         ${statusPill(rec.status)}
-        <span class="row-time">${formatTime(rec.startedAt)}</span>
+        <span class="row-time">${formatTime(new Date(rec.startedAt))}</span>
       </button>`;
   }
 
@@ -250,8 +289,9 @@ function renderDetail(id: string) {
       : `<div class="video-placeholder">The video appears once the upload is processed.</div>`;
 
   let transcript: string;
-  if (rec.transcript.length > 0) {
-    transcript = rec.transcript
+  const turns = rec.transcript ?? [];
+  if (turns.length > 0) {
+    transcript = turns
       .map(
         (turn) => `
         <div class="turn">
@@ -269,12 +309,12 @@ function renderDetail(id: string) {
   byId("detail").innerHTML = `
     <h1>${escapeHtml(rec.title)}</h1>
     <div class="detail-meta">
-      <span>${dateLabel(rec.startedAt)}, ${formatTime(rec.startedAt)} · ${rec.durationMinutes} min</span>
+      <span>${dateLabel(new Date(rec.startedAt))}, ${formatTime(new Date(rec.startedAt))} · ${durationText(rec)}</span>
       ${captureBadge(rec.rawMedia)}
       ${statusPill(rec.status)}
     </div>
     <div class="recording-id">
-      Recording ID <code>${escapeHtml(rec.id)}</code>
+      ${rec.recordingId ? "Recording ID" : "Upload ID"} <code>${escapeHtml(rec.recordingId ?? rec.id)}</code>
       <button id="copy-id" class="link-button">Copy</button>
     </div>
     <div class="timeline">${timeline}</div>
@@ -285,7 +325,7 @@ function renderDetail(id: string) {
   // Developers use this ID to find the recording in Recall's dashboard and webhook logs
   const copyButton = byId<HTMLButtonElement>("copy-id");
   copyButton.addEventListener("click", async () => {
-    await navigator.clipboard.writeText(rec.id);
+    await navigator.clipboard.writeText(rec.recordingId ?? rec.id);
     copyButton.textContent = "Copied";
     setTimeout(() => (copyButton.textContent = "Copy"), 1500);
   });
@@ -365,10 +405,43 @@ byId("recordings-list").addEventListener("click", (event) => {
 
 byId("back-button").addEventListener("click", () => showView("recordings"));
 
-// Start/Stop: for now it only flips the fake state. Step 5 calls the real SDK here.
-byId("record-button").addEventListener("click", () => {
-  setMeetingState(meetingState === "recording" ? "detected" : "recording");
+// Start/Stop. The button doesn't flip to "recording" itself: it waits for the SDK's
+// recording-started event (through onRecordingState below), same idea as permissions.
+byId("record-button").addEventListener("click", async () => {
+  showError(null);
+  try {
+    if (meetingState === "recording") {
+      await window.oatmeal.stopRecording();
+    } else {
+      starting = true;
+      renderTopbar();
+      await window.oatmeal.startRecording();
+    }
+  } catch (error) {
+    showError(cleanError(error));
+  } finally {
+    starting = false;
+    renderTopbar();
+  }
 });
+
+// The SDK started or stopped capturing (also fires if the meeting closes mid-recording)
+function onRecordingState(state: CaptureState) {
+  liveRawMedia = state.rawMedia;
+  setMeetingState(state.recording ? "recording" : currentMeeting ? "detected" : "none");
+}
+
+window.oatmeal.onRecordingState(onRecordingState);
+window.oatmeal.getRecordingState().then(onRecordingState);
+
+// Recordings live on our server. Reload the list whenever main says it changed.
+async function loadRecordings() {
+  recordings = await window.oatmeal.listRecordings();
+  renderList();
+}
+
+window.oatmeal.onRecordingsChanged(loadRecordings);
+loadRecordings();
 
 // Grant: ask macOS for the permission (through preload.ts → main.ts → Recall SDK).
 // We don't flip anything here: the SDK sends a permission-status update when it changes.
@@ -397,7 +470,7 @@ window.oatmeal.getPermissions().then((statuses) => {
 // Meeting detection from the SDK: a meeting opened, changed, or closed
 function onMeeting(meeting: Meeting | null) {
   currentMeeting = meeting;
-  // While recording, keep showing "recording" (step 5 handles the end of a recording)
+  // While recording, keep showing "recording" (recording-ended will switch it back)
   if (meetingState !== "recording") setMeetingState(meeting ? "detected" : "none");
   else render();
 }
@@ -408,12 +481,13 @@ window.oatmeal.onMeeting(onMeeting);
 window.oatmeal.getMeeting().then(onMeeting);
 
 function setMeetingState(next: MeetingState) {
-  meetingState = next;
-  window.clearInterval(timerId);
-  if (next === "recording") {
+  // Start the timer only when we enter "recording" (not on every update while recording)
+  if (next === "recording" && meetingState !== "recording") {
     recordingStartedAt = Date.now();
     timerId = window.setInterval(renderTopbar, 1000);
   }
+  if (next !== "recording") window.clearInterval(timerId);
+  meetingState = next;
   render();
 }
 
