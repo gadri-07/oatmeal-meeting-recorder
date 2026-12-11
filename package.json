@@ -5,12 +5,13 @@
   "main": "dist/app/main.js",
   "scripts": {
     "dev:server": "tsx watch server/index.ts",
-    "dev:app": "tsc && electron .",
+    "dev:app": "tsc && concurrently \"tsc --watch --preserveWatchOutput\" \"electron .\"",
     "dev": "concurrently \"npm:dev:server\" \"npm:dev:app\""
   },
   "keywords": [],
   "type": "commonjs",
   "dependencies": {
+    "@recallai/desktop-sdk": "^2.0.48",
     "dotenv": "^18.0.10",
     "express": "^5.3.0"
   },
@@ -21,5 +22,8 @@
     "electron": "^45.7.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "allowScripts": {
+    "@recallai/desktop-sdk@2.0.48": true
   }
 }

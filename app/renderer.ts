@@ -1,8 +1,7 @@
 // Renderer: everything you see in the window.
 //
-// Step 2 (UI shell): all data below is FAKE so we can design every screen
-// before the Recall SDK is plugged in. Later steps replace the fake data with
-// real events from the SDK and the server, one piece at a time.
+// Permissions come from the Recall SDK (via preload.ts). Meeting detection,
+// recording and recordings are wired up in the next steps.
 
 // ---------- Types ----------
 
@@ -29,65 +28,42 @@ interface Recording {
 }
 
 interface Permission {
+  id: string; // the name the Recall SDK uses
   name: string;
   why: string;
-  granted: boolean;
+  optional?: boolean; // optional permissions don't block recording
 }
 
-// ---------- Fake data (replaced in later steps) ----------
+// The statuses the Recall SDK reports for each permission
+type SdkPermissionStatus = "granted" | "not_requested" | "denied" | "not_installed" | "error";
+
+// What preload.ts exposes on window.oatmeal
+interface Window {
+  oatmeal: {
+    getPermissions(): Promise<Record<string, SdkPermissionStatus>>;
+    requestPermission(permission: string): Promise<null>;
+    onPermissionStatus(callback: (update: { permission: string; status: SdkPermissionStatus }) => void): void;
+  };
+}
+
+// ---------- Data ----------
 
 const today = new Date();
 const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-function at(day: Date, hours: number, minutes: number): Date {
-  const d = new Date(day);
-  d.setHours(hours, minutes, 0, 0);
-  return d;
-}
-
-const recordings: Recording[] = [
-  {
-    id: "9b1f4c2e-7a3d-4e8b-a1c6-2f5e8d9b0c41",
-    title: "Product sync",
-    startedAt: at(today, 14, 30),
-    durationMinutes: 18,
-    status: "transcribing",
-    rawMedia: true,
-    transcript: [],
-  },
-  {
-    id: "3c7e2a90-5d14-4b6f-9e2a-8a1b4c6d7e52",
-    title: "Design review with Alex",
-    startedAt: at(today, 10, 0),
-    durationMinutes: 26,
-    status: "ready",
-    rawMedia: true,
-    transcript: [
-      { speaker: "Sam", time: "0:04", text: "Thanks for jumping on. I wanted to walk through the new recording flow." },
-      { speaker: "Alex", time: "0:11", text: "Sure. Is the start button still in the top right?" },
-      { speaker: "Sam", time: "0:15", text: "Yes, and it stays disabled until a Google Meet is detected." },
-      { speaker: "Alex", time: "0:22", text: "Nice, that makes it obvious why you can't record yet." },
-    ],
-  },
-  {
-    id: "e4a8d1b7-2c9f-4a3e-b5d6-7f1c2e3a4b63",
-    title: "Weekly planning",
-    startedAt: at(yesterday, 16, 15),
-    durationMinutes: 41,
-    status: "failed",
-    rawMedia: false,
-    transcript: [],
-  },
-];
+// Recordings start empty. From step 5 on, each Start/Stop adds one here,
+// and Recall's webhooks move it from Uploading to Ready.
+const recordings: Recording[] = [];
 
 const permissions: Permission[] = [
-  { name: "Accessibility", why: "Detects when a meeting window opens", granted: true },
-  { name: "Microphone", why: "Records your voice", granted: true },
-  { name: "Screen recording", why: "Backup capture if Raw Media isn't available", granted: false },
+  { id: "accessibility", name: "Accessibility", why: "Detects when a meeting window opens" },
+  { id: "microphone", name: "Microphone", why: "Records your voice" },
+  // Raw Media doesn't need this. It's the fallback if Raw Media can't start (local capture).
+  { id: "screen-capture", name: "Screen recording", why: "Only used if Raw Media isn't available", optional: true },
 ];
 
-// Has the user enabled Raw Media for Google Meet (the browser automation permission)?
-let rawMediaEnabled = false;
+// Real status of each permission, reported by the Recall SDK
+const permissionStatus: Record<string, SdkPermissionStatus> = {};
 
 // ---------- App state ----------
 
@@ -126,7 +102,8 @@ function elapsed(): string {
 }
 
 function setupNeeded(): boolean {
-  return permissions.some((p) => !p.granted) || !rawMediaEnabled;
+  const required = [...permissions.filter((p) => !p.optional).map((p) => p.id), "browser-automation"];
+  return required.some((id) => permissionStatus[id] !== "granted");
 }
 
 const STATUS_LABELS: Record<RecordingStatus, string> = {
@@ -305,27 +282,51 @@ function renderDetail(id: string) {
   showView("detail");
 }
 
+// What to show on the right of a permission row, based on its real status
+function permissionAction(id: string): string {
+  switch (permissionStatus[id]) {
+    case "granted":
+      return `<span class="setup-status">Granted</span>`;
+    case undefined:
+      return `<span class="setup-status">Checking…</span>`;
+    case "denied":
+      // macOS won't ask twice. Requesting again opens the right System Settings pane.
+      return `<button class="secondary-button" data-permission="${id}">Open System Settings</button>`;
+    case "error":
+      return `<button class="secondary-button" data-permission="${id}">Retry</button>`;
+    default:
+      return `<button class="secondary-button" data-permission="${id}">Grant</button>`;
+  }
+}
+
 // Permission checklist.
 function renderSetup() {
   byId("permissions-list").innerHTML = permissions
     .map(
       (p) => `
       <div class="permission-row">
-        <span class="status-dot ${p.granted ? "granted" : "not-granted"}"></span>
+        <span class="status-dot ${permissionStatus[p.id] === "granted" ? "granted" : "not-granted"}"></span>
         <span class="row-main">
-          <p class="row-title">${p.name}</p>
+          <p class="row-title">${p.name}${p.optional ? ` <span class="optional-tag">Optional</span>` : ""}</p>
           <p class="row-sub">${p.why}</p>
         </span>
-        ${p.granted ? `<span class="setup-status">Granted</span>` : `<button class="secondary-button" data-permission="${p.name}">Grant</button>`}
+        ${permissionAction(p.id)}
       </div>`,
     )
     .join("");
 
-  // Raw Media card: show its status, hide the button once enabled
-  byId("raw-media-status").innerHTML = rawMediaEnabled
-    ? `<span class="status-dot granted"></span>Enabled`
-    : `<span class="status-dot not-granted"></span>Not enabled`;
-  byId("enable-meet-button").classList.toggle("hidden", rawMediaEnabled);
+  // Raw Media card (browser-automation): show its status, hide the button once enabled
+  const rawMedia = permissionStatus["browser-automation"];
+  const rawMediaMessages: Record<string, string> = {
+    granted: "Enabled",
+    not_installed: "Make Chrome your default browser, then try again",
+    denied: "Allow it under Automation in System Settings",
+    error: "Setup failed. Try again",
+  };
+  byId("raw-media-status").innerHTML =
+    `<span class="status-dot ${rawMedia === "granted" ? "granted" : "not-granted"}"></span>` +
+    (rawMediaMessages[rawMedia ?? ""] ?? "Not enabled");
+  byId("enable-meet-button").classList.toggle("hidden", rawMedia === "granted");
 
   // Red dot on "Setup" in the sidebar while something is missing
   byId("setup-dot").classList.toggle("hidden", !setupNeeded());
@@ -358,18 +359,27 @@ byId("record-button").addEventListener("click", () => {
   setMeetingState(meetingState === "recording" ? "detected" : "recording");
 });
 
-// Grant / Enable: for now they only flip the fake state. Step 3 asks macOS for real.
+// Grant: ask macOS for the permission (through preload.ts → main.ts → Recall SDK).
+// We don't flip anything here: the SDK sends a permission-status update when it changes.
 byId("permissions-list").addEventListener("click", (event) => {
-  const name = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-permission]")?.dataset.permission;
-  const permission = permissions.find((p) => p.name === name);
-  if (permission) {
-    permission.granted = true;
-    render();
-  }
+  const id = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-permission]")?.dataset.permission;
+  if (id) window.oatmeal.requestPermission(id);
 });
 
+// Enable Google Meet recording = the browser-automation permission (turns on Raw Media)
 byId("enable-meet-button").addEventListener("click", () => {
-  rawMediaEnabled = true;
+  window.oatmeal.requestPermission("browser-automation");
+});
+
+// Live updates from the SDK whenever a permission changes
+window.oatmeal.onPermissionStatus(({ permission, status }) => {
+  permissionStatus[permission] = status;
+  render();
+});
+
+// Statuses the SDK reported before this window finished loading
+window.oatmeal.getPermissions().then((statuses) => {
+  Object.assign(permissionStatus, statuses);
   render();
 });
 
