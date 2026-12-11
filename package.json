@@ -1,7 +1,7 @@
 {
   "name": "oatmeal-meeting-recorder",
   "version": "1.0.0",
-  "description": "",
+  "description": "Record Google Meet without a bot using Recall.ai's Desktop Recording SDK with Raw Media",
   "main": "dist/app/main.js",
   "scripts": {
     "dev:server": "tsx watch server/index.ts",
@@ -25,5 +25,6 @@
   },
   "allowScripts": {
     "@recallai/desktop-sdk@2.0.48": true
-  }
+  },
+  "license": "MIT"
 }
